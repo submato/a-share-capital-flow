@@ -34,30 +34,49 @@ python3 capital_flow.py --csv local.csv --columns '{"date":"日期","price":"成
 - `--columns` 为逻辑名到原始列名的 JSON 映射。先核对主动方向定义，再用 `--buy-flag` 和 `--sell-flag` 指定编码。上面第二条命令仅演示假设的 `1` 买、`2` 卖，不能直接推断供应商的方向编码。
 - 原始价格除以 `--price-divisor`，原始数量乘以 `--shares-per-unit`，默认均为 1。万分之一元用 10000，每手 100 股用 100。价格须为正数，换算后股数须为正整数。
 
-## 可选：DataFlow SDK
+## 用 100 笔真实成交核对金额（免费）
 
-从 [Python SDK](https://github.com/submato/a-share-level2-python) 取得 `dataflow_l2.py`，放在脚本旁。免费联网试读只有成交汇总，不能用于分析单笔金额和主动方向：
+Python 3.11+，执行 `python -m pip install -U "dataflow-l2>=0.1.5"`。在仓库目录运行以下代码。它只读取[SDK](https://github.com/submato/a-share-level2-python) 的免费样例，不需要 API Key，不保存永久文件。
 
 ```python
+import csv
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from capital_flow import analyze
 from dataflow_l2 import Level2
 
-print(Level2().sample(days=1))
+rows = Level2().sample_trades()
+with TemporaryDirectory() as folder:
+    path = Path(folder) / "sample.csv"
+    with path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=rows[0].keys())
+        writer.writeheader()
+        writer.writerows(rows)
+    large = analyze(path, divisor="10000")["total"]["large"]
+    print(f"{large['count']} 笔，合计 {large['amount']:,.2f} 元")
 ```
 
-已获得明细权限并同意可能扣费时，使用 Python 3.10+，安装 `cryptography`，在本机设置 `LEVEL2_API_KEY`，再单独运行：
+预期结果：`34 笔，合计 16,124,000.00 元`。这 100 笔在开盘集合竞价的同一毫秒，不要把 B/S 标记解读成连续竞价中的主动方向。
+
+## 换成连续竞价数据（可能扣流量）
+
+先[确认标的覆盖范围和计费](https://level2.dataflowserver.org/products/level2/api/?utm_source=github&utm_medium=repository&utm_campaign=level2_2026_q4&utm_content=capital_flow_after_sample)。安装 `python -m pip install -U "dataflow-l2[paid]>=0.1.5"`，在本机安全设置 `LEVEL2_API_KEY`。确认接受计费后单独运行：
 
 ```python
-import csv, gzip
+from capital_flow import analyze
 from dataflow_l2 import Level2
 
-path = Level2().download("600519.SH", "2025-12-31", "2025-12-31", channel="trades")
+path = Level2().download(
+    "600519.SH", "2025-12-31", "2025-12-31", channel="trades",
+    start_time="09:30:00", end_time="09:34:59.999",
+    fields=["wind_code", "date", "price", "volume", "bs_flag"],
+)
 if path is None:
-    raise SystemExit("无逐笔成交")
-print(path)
-with gzip.open(path, "rt", encoding="utf-8-sig", newline="") as f:
-    print(next(csv.reader(f)))
+    raise SystemExit("无成交，请核对证券、交易日和时段")
+print(analyze(path, divisor="10000")["total"]["large"])
 ```
 
-核对表头、记录类型、单位和方向字典后，用路径作为 `--csv` 输入，必要时映射或预筛选。[DataFlow Level2 API 说明](https://level2.dataflowserver.org/products/level2/api/?utm_source=github&utm_medium=repository&utm_campaign=level2_2026_q4&utm_content=a-share-capital-flow)
+上例选沪市普通股票。换用深市数据时应保留 `trade_code`，先剔除 `C` 撤单，再核实方向字典。
 
 代码和合成样例采用 [0BSD](LICENSE)，不授予外部行情再分发权。
